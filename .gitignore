@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+logs/
+debug/
+.pytest_cache/
+.ruff_cache/
+selftest.py
+docs/
+CONTEXT.md
