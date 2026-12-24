@@ -47,10 +47,20 @@ python -m pip install opencv-python-headless mss pyautogui numpy psutil winocr
 ## 使用
 
 1. 启动游戏，确认游戏为 16:9 全屏，并处于主显示器。
-2. 进入咖啡工坊，手动选关后停留在选关画面。
+2. 进入咖啡工坊，选择当前营业模式并停留在对应的菜单画面（见下方示例）。
 3. 请以管理员身份运行 [`run.bat`](run.bat)。
 4. 脚本会自动完成当前流程并循环；按 `Esc` 可随时停止并输出已运行耗时。
 5. 到达结算界面后程序会输出本次运行耗时（单位：秒）并退出，不会点击「领取奖励」「重新挑战」或「跳过」按钮。
+
+### 咖啡工坊菜单示例
+
+**峰值营业入口**
+
+![峰值营业的咖啡工坊菜单，右下角有「开始制作」按钮](assets/screenshots/peak-business.webp)
+
+**日常营业入口**
+
+![日常营业的咖啡工坊菜单，右下角有「开始制作」按钮](assets/screenshots/daily-business.webp)
 
 `run.bat` 默认使用 `PATH` 中的本机 `python`。
 
@@ -106,6 +116,40 @@ python main.py --loop
 - 如果从 Step2 直接启动而没有 Step1 的识别队列，Step2 会回退到第一行实时识别，仍可能在订单行过渡时漏识别。
 - 自动化行为的账号合规风险由使用者自行确认；作者不保证不会触发游戏的风控或处罚机制。
 
+## 第三方组件说明
+
+本项目的原创代码和文档采用 [MIT License](LICENSE)。项目运行时会使用下列第三方组件；它们由各自的作者保有版权，并分别适用其许可证。本项目的 MIT License 不改变这些组件的许可条件。
+
+### 直接依赖
+
+以下组件与 [`requirements.txt`](requirements.txt) 对应。具体版本以实际安装结果和各组件的发行说明为准。
+
+| 组件 | 在本项目中的用途 | 许可证 | 上游项目 |
+| --- | --- | --- | --- |
+| OpenCV（`opencv-python-headless` 或 `opencv-python`） | 图像处理、特征匹配与画面识别 | Apache-2.0；`opencv-python` 打包器另为 MIT | [opencv/opencv-python](https://github.com/opencv/opencv-python) |
+| NumPy | 图像数组与数值计算 | BSD-3-Clause（分发包中还包含 0BSD、MIT、Zlib、CC0-1.0 等兼容许可） | [numpy/numpy](https://github.com/numpy/numpy) |
+| mss | 屏幕捕获 | MIT | [BoboTiG/python-mss](https://github.com/BoboTiG/python-mss) |
+| PyAutoGUI | 鼠标与键盘输入 | BSD-3-Clause | [asweigart/pyautogui](https://github.com/asweigart/pyautogui) |
+| psutil | 进程与权限检查 | BSD-3-Clause | [giampaolo/psutil](https://github.com/giampaolo/psutil) |
+| WinOCR | 调用 Windows OCR 的 Python 封装 | MIT | [GitHub30/winocr](https://github.com/GitHub30/winocr) |
+
+### 运行环境与系统组件
+
+- [Python](https://www.python.org/)：Python Software Foundation License 2.0。
+- **Microsoft Windows OCR**：WinOCR 调用 Windows 自带的 `Windows.Media.Ocr` 引擎，并需要系统安装 `zh-Hans-CN` OCR 语言包。该组件属于 Windows 操作系统，遵循 Microsoft 的许可条款；本项目不随仓库分发它的代码或语言包。
+
+### 主要传递依赖
+
+以下组件由 pip 随直接依赖自动安装；实际安装集合可能随操作系统、Python 版本和依赖解析结果变化。
+
+- **PyWinRT**（`winrt-runtime`、`winrt-Windows.*`）：MIT；WinOCR 所需的 Windows Runtime Python 投影，见 [pywinrt/pywinrt](https://github.com/pywinrt/pywinrt)。
+- **PyAutoGUI 的依赖**：PyScreeze、PyGetWindow、PyMsgBox、MouseInfo、PyTweening、PyRect、Pyperclip、Pillow。按各项目上游 `LICENSE` 文件：PyScreeze、PyGetWindow、PyMsgBox、PyTweening、PyRect、Pyperclip 为 BSD-3-Clause；Pillow 为 MIT-CMU；**MouseInfo 为 GPL-3.0**。
+- **typing_extensions**：Python Software Foundation License 2.0；PyWinRT 的依赖。
+
+部分包在 PyPI 元数据中的许可证标注与上游许可证文本不一致；以上以各项目上游仓库的 `LICENSE` 文件为准。第三方许可证全文随对应的 pip 分发包提供（通常位于包的 `dist-info/licenses` 目录）。
+
+> **重新分发提示：** PyAutoGUI 的传递依赖 MouseInfo 使用 GPL-3.0。通过 pip 安装使用本项目不会改变该组件的许可证；如果你重新打包或分发包含这些依赖的安装包，请自行核对并履行各组件许可证（尤其是 GPL-3.0）规定的义务。
+
 ## 免责声明
 
 - 本项目是个人开发的开源项目，为**非官方**工具，未获得游戏开发商、发行商或任何官方平台的授权、认可或背书，也不代表其立场。
@@ -124,3 +168,5 @@ This is an unofficial, fan-made automation project and is not affiliated with, e
 ## License
 
 [MIT License](LICENSE) © 2026 千
+
+上述 MIT License 仅适用于本项目的原创代码和文档；第三方组件适用各自的许可证，详见 [第三方组件说明](#第三方组件说明)。
