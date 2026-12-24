@@ -48,9 +48,24 @@ python -m pip install opencv-python-headless mss pyautogui numpy psutil winocr
 
 1. 启动游戏，确认游戏为 16:9 全屏，并处于主显示器。
 2. 进入咖啡工坊，选择当前营业模式并停留在对应的菜单画面（见下方示例）。
-3. 请以管理员身份运行 [`run.bat`](run.bat)。
-4. 脚本会自动完成当前流程并循环；按 `Esc` 可随时停止并输出已运行耗时。
+3. 请以管理员身份运行 [`run.bat`](run.bat)，或在管理员终端中使用 `python main.py` 命令启动。
+4. 脚本会自动完成当前流程并循环；按 `Esc` 可随时停止。
 5. 到达结算界面后程序会输出本次运行耗时（单位：秒）并退出，不会点击「领取奖励」「重新挑战」或「跳过」按钮。
+
+### 循环领取模式：
+
+1. 启动游戏，确认游戏为 16:9 全屏，并处于主显示器。
+2. 进入咖啡工坊，选择要运行的营业模式并停留在对应菜单画面；**推荐使用「峰值营业」**（见下方示例）。
+3. 请以管理员身份运行 [`run-loop.bat`](run-loop.bat)，或在管理员终端中使用 `python main.py --loop` 命令启动
+4. 循环领取模式会自动消耗所有体力领取奖励；按 `Esc` 可随时停止
+
+#### 循环领取模式规则说明：
+
+1. 制作过程中会读取右上角金额；金额达到 `loop.amount_threshold`（默认 `25000`）会发送 Esc 打开暂停界面，点击「退出经营」并在「结束经营」弹窗中点击「确认」。如果出现「营业完成」总结界面，会先点击「点击空白处继续」再进入领奖界面。
+2. 读取扣除后的右上角体力。体力大于 0 时点击「重新挑战」，体力为 0 时结束循环模式并输出总耗时。
+3. 循环模式中由脚本发送的 Esc 只用于打开游戏暂停界面，不会中止脚本；用户手动按 Esc 仍会中止脚本。
+
+金额和体力通过 Windows OCR 识别。金额达到阈值后的两次复读确认、领奖后读取扣后体力，以及各界面按钮出现后的动作等待，都可抑制过渡动画导致的误读和无效点击。配置、ROI 和点击坐标位于 [`config.json`](config.json) 的 `loop` 节；其中 `ui_action_delay_seconds` 控制按钮出现后的等待时间。
 
 ### 咖啡工坊菜单示例
 
@@ -65,24 +80,6 @@ python -m pip install opencv-python-headless mss pyautogui numpy psutil winocr
 `run.bat` 默认使用 `PATH` 中的本机 `python`。
 
 运行耗时从脚本进入运行流程开始计时（包含启动等待和窗口切换），到脚本退出时结束。默认模式在结算界面退出；循环模式在体力为 0 后退出，或按 `Esc` 中止时退出。
-
-## 循环模式
-
-使用 `--loop` 启动：
-
-```powershell
-python main.py --loop
-```
-
-循环模式规则：
-
-1. 从菜单启动时，入口检查只在启动时执行一次；点击「开始制作」后进入正常 Step1-4 流程。
-2. 每次首次识别到新的 Step1 时，在执行本单操作之前读取右上角金额；金额达到 `loop.amount_threshold`（默认 `25000`）后先独立复读两次，只有复读仍达到阈值才会发送 Esc 打开暂停界面，点击「退出经营」并在「结束经营」弹窗中点击「确认」。如果出现「营业完成」总结界面，会先点击「点击空白处继续」再进入领奖界面。
-3. 到达结算界面时点击「领取奖励」；等待按钮切换为领奖后的结算状态后，读取扣除后的右上角体力。体力大于 0 时点击「重新挑战」，体力为 0 时结束循环模式并输出总耗时。
-4. 点击「重新挑战」后游戏直接进入 Step1-4，不经过菜单，也不重新执行入口检查。
-5. 循环模式中由脚本发送的 Esc 只用于打开游戏暂停界面，不会中止脚本；用户手动按 Esc 仍会中止脚本。
-
-金额和体力通过 Windows OCR 识别。金额达到阈值后的两次复读确认、领奖后读取扣后体力，以及各界面按钮出现后的动作等待，都可抑制过渡动画导致的误读和无效点击。配置、ROI 和点击坐标位于 [`config.json`](config.json) 的 `loop` 节；其中 `ui_action_delay_seconds` 控制按钮出现后的等待时间。
 
 ## 配置
 
@@ -124,14 +121,14 @@ python main.py --loop
 
 以下组件与 [`requirements.txt`](requirements.txt) 对应。具体版本以实际安装结果和各组件的发行说明为准。
 
-| 组件 | 在本项目中的用途 | 许可证 | 上游项目 |
-| --- | --- | --- | --- |
-| OpenCV（`opencv-python-headless` 或 `opencv-python`） | 图像处理、特征匹配与画面识别 | Apache-2.0；`opencv-python` 打包器另为 MIT | [opencv/opencv-python](https://github.com/opencv/opencv-python) |
-| NumPy | 图像数组与数值计算 | BSD-3-Clause（分发包中还包含 0BSD、MIT、Zlib、CC0-1.0 等兼容许可） | [numpy/numpy](https://github.com/numpy/numpy) |
-| mss | 屏幕捕获 | MIT | [BoboTiG/python-mss](https://github.com/BoboTiG/python-mss) |
-| PyAutoGUI | 鼠标与键盘输入 | BSD-3-Clause | [asweigart/pyautogui](https://github.com/asweigart/pyautogui) |
-| psutil | 进程与权限检查 | BSD-3-Clause | [giampaolo/psutil](https://github.com/giampaolo/psutil) |
-| WinOCR | 调用 Windows OCR 的 Python 封装 | MIT | [GitHub30/winocr](https://github.com/GitHub30/winocr) |
+| 组件                                                  | 在本项目中的用途                | 许可证                                                             | 上游项目                                                        |
+| ----------------------------------------------------- | ------------------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------- |
+| OpenCV（`opencv-python-headless` 或 `opencv-python`） | 图像处理、特征匹配与画面识别    | Apache-2.0；`opencv-python` 打包器另为 MIT                         | [opencv/opencv-python](https://github.com/opencv/opencv-python) |
+| NumPy                                                 | 图像数组与数值计算              | BSD-3-Clause（分发包中还包含 0BSD、MIT、Zlib、CC0-1.0 等兼容许可） | [numpy/numpy](https://github.com/numpy/numpy)                   |
+| mss                                                   | 屏幕捕获                        | MIT                                                                | [BoboTiG/python-mss](https://github.com/BoboTiG/python-mss)     |
+| PyAutoGUI                                             | 鼠标与键盘输入                  | BSD-3-Clause                                                       | [asweigart/pyautogui](https://github.com/asweigart/pyautogui)   |
+| psutil                                                | 进程与权限检查                  | BSD-3-Clause                                                       | [giampaolo/psutil](https://github.com/giampaolo/psutil)         |
+| WinOCR                                                | 调用 Windows OCR 的 Python 封装 | MIT                                                                | [GitHub30/winocr](https://github.com/GitHub30/winocr)           |
 
 ### 运行环境与系统组件
 
