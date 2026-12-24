@@ -10,14 +10,25 @@
 - 候选 (Candidate)：右侧可以被点击的具体配方选项。
 - 杯型 (Cup Size)：Step1 的杯子容量选择，属于一种候选。
 - 推进 (Advance)：按 Space 从当前步骤进入下一步骤。
-- 循环 (Loop)：Step1 与 Step2 完成后自动开始下一轮，直到 Esc 或结束特征。
-- 结束特征 (End marker)：结束/结算界面中用于停止脚本的视觉标志。
-- 结算界面 (Settlement screen)：显示营业完成、评分和奖励的界面。
+- 循环 (Loop)：同一营业内完成订单后回到 Step1 的订单循环。
+- 营业 (Business)：一次从开始制作到结算界面的完整经营。
+- 循环模式 (Loop mode)：`--loop` 启用的跨营业外层循环。
+- 当前订单 (Current order)：正在满足配方的这一单，排队订单在其下方。
+- 金额 (Amount)：画面右上角随营业累计的数值。
+- 退出阈值 (Exit threshold)：金额达到后结束当前营业的下限。
+- 体力 (Stamina)：领取奖励后扣除，决定是否还能重新挑战。
+- 领取奖励 (Claim reward)：结算界面的领奖按钮。
+- 重新挑战 (Re-challenge)：领奖后开始下一营业的按钮。
+- 退出经营 (Exit business)：暂停菜单中结束当前营业的入口。
+- 结束经营 (Confirm exit)：结束当前营业的确认弹窗。
+- 营业完成总结 (Business summary)：确认结束经营后、领奖前的总结界面，点击空白处继续。
+- 结束特征 (End marker)：结算界面中的结束标志。
+- 结算界面 (Settlement screen)：显示领取奖励与重新挑战按钮的界面。
 - 游戏窗口 (Game window)：承载画面的 SilverPalace 顶层窗口。
 - 自动切换 (Auto-focus)：只在脚本启动时把游戏窗口切到前台一次。
 - 过渡动画 (Transition animation)：步骤切换时界面元素延迟出现的动画过程。
 - 行移除过渡 (Row removal transition)：完成行缓慢移除、下一行上移时，Step1 已可操作的过渡状态。
-- 识别队列 (Recognition queue)：Step1 识别当前订单行时记录整行全部图标特征，后续步骤直接取目标。
+- 识别队列 (Recognition queue)：Step1 识别 当前订单：记录整行全部图标特征，后续步骤直接取目标。
 """
 
 from __future__ import annotations
@@ -25,8 +36,11 @@ from __future__ import annotations
 import ctypes
 import json
 import logging
+import re
 import sys
 import time
+import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -75,9 +89,23 @@ def enable_dpi_awareness() -> None:
             pass
 
 
+_escape_suppressed_until = 0.0
+
+
+def suppress_escape(seconds: float) -> None:
+    """在脚本主动发送 Esc 后，暂时忽略自身的 Esc 状态。"""
+
+    global _escape_suppressed_until
+    _escape_suppressed_until = max(
+        _escape_suppressed_until, time.monotonic() + max(0.0, seconds)
+    )
+
+
 def esc_pressed() -> bool:
     """轮询全局 Esc 状态；不拦截 Esc，游戏本身仍会收到按键。"""
 
+    if time.monotonic() < _escape_suppressed_until:
+        return False
     if sys.platform != "win32":
         return False
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
@@ -261,6 +289,27 @@ class EndDef:
     signature: Optional[Signature]
 
 
+# 循环模式：一次 营业 可包含多个订单；领取奖励后按剩余体力决定是否重新挑战。
+@dataclass(frozen=True)
+class LoopDef:
+    amount_threshold: int
+    amount_roi: Rect
+    stamina_roi: Rect
+    settlement_buttons_roi: Rect
+    pause_menu_roi: Rect
+    confirm_dialog_roi: Rect
+    claim_click: tuple[int, int]
+    retry_click: tuple[int, int]
+    exit_business_click: tuple[int, int]
+    confirm_click: tuple[int, int]
+    summary_continue_click: tuple[int, int]
+    ocr_language: str
+    ui_timeout_seconds: float
+    ocr_poll_interval_seconds: float
+    escape_suppress_seconds: float
+    ui_action_delay_seconds: float
+
+
 @dataclass(frozen=True)
 class EntryDef:
     title_signature: Signature
@@ -298,6 +347,7 @@ class AppConfig:
     marker_settings: MarkerSettings
     steps: tuple[StepDef, ...]
     end: EndDef
+    loop: LoopDef
 
 
 def _as_float(mapping: dict[str, Any], key: str, default: float) -> float:
@@ -314,6 +364,21 @@ def _as_int(mapping: dict[str, Any], key: str, default: int) -> int:
         return int(value)
     except (TypeError, ValueError) as exc:
         raise ConfigError(f"配置项 {key} 必须是整数。") from exc
+
+
+def _as_point(
+    mapping: dict[str, Any],
+    key: str,
+    default: Sequence[int],
+    label: str,
+) -> tuple[int, int]:
+    value = mapping.get(key, default)
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise ConfigError(f"{label} 必须是 [x, y]。")
+    try:
+        return (int(value[0]), int(value[1]))
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"{label} 含有非整数值。") from exc
 
 
 def _ensure_mapping(value: Any, label: str) -> dict[str, Any]:
@@ -776,6 +841,74 @@ def load_config(config_path: str | Path) -> AppConfig:
         end_signature = _parse_signature(end_raw, "end", root)
     end = EndDef(signature=end_signature)
 
+    loop_raw = _ensure_mapping(raw.get("loop", {}), "loop")
+    loop_language = str(loop_raw.get("ocr_language", "zh-Hans-CN")).strip()
+    if not loop_language:
+        raise ConfigError("loop.ocr_language 不能为空。")
+    loop = LoopDef(
+        amount_threshold=_as_int(loop_raw, "amount_threshold", 25000),
+        amount_roi=Rect.from_value(
+            loop_raw.get("amount_roi", [2350, 20, 360, 140]),
+            "loop.amount_roi",
+        ),
+        stamina_roi=Rect.from_value(
+            loop_raw.get("stamina_roi", [2050, 0, 680, 210]),
+            "loop.stamina_roi",
+        ),
+        settlement_buttons_roi=Rect.from_value(
+            loop_raw.get(
+                "settlement_buttons_roi", [600, 1250, 1700, 286]
+            ),
+            "loop.settlement_buttons_roi",
+        ),
+        pause_menu_roi=Rect.from_value(
+            loop_raw.get("pause_menu_roi", [0, 1150, 800, 386]),
+            "loop.pause_menu_roi",
+        ),
+        confirm_dialog_roi=Rect.from_value(
+            loop_raw.get("confirm_dialog_roi", [600, 400, 1600, 650]),
+            "loop.confirm_dialog_roi",
+        ),
+        claim_click=_as_point(loop_raw, "claim_click", [1846, 1406], "loop.claim_click"),
+        retry_click=_as_point(loop_raw, "retry_click", [1726, 1406], "loop.retry_click"),
+        exit_business_click=_as_point(
+            loop_raw,
+            "exit_business_click",
+            [272, 1400],
+            "loop.exit_business_click",
+        ),
+        confirm_click=_as_point(
+            loop_raw, "confirm_click", [1609, 912], "loop.confirm_click"
+        ),
+        summary_continue_click=_as_point(
+            loop_raw,
+            "summary_continue_click",
+            [1365, 1426],
+            "loop.summary_continue_click",
+        ),
+        ocr_language=loop_language,
+        ui_timeout_seconds=_as_float(loop_raw, "ui_timeout_seconds", 10.0),
+        ocr_poll_interval_seconds=_as_float(
+            loop_raw, "ocr_poll_interval_seconds", 0.15
+        ),
+        escape_suppress_seconds=_as_float(
+            loop_raw, "escape_suppress_seconds", 0.5
+        ),
+        ui_action_delay_seconds=_as_float(
+            loop_raw, "ui_action_delay_seconds", 0.8
+        ),
+    )
+    if loop.amount_threshold < 0:
+        raise ConfigError("loop.amount_threshold 不能为负数。")
+    if loop.ui_timeout_seconds <= 0:
+        raise ConfigError("loop.ui_timeout_seconds 必须大于 0。")
+    if loop.ocr_poll_interval_seconds <= 0:
+        raise ConfigError("loop.ocr_poll_interval_seconds 必须大于 0。")
+    if loop.escape_suppress_seconds < 0:
+        raise ConfigError("loop.escape_suppress_seconds 不能为负数。")
+    if loop.ui_action_delay_seconds < 0:
+        raise ConfigError("loop.ui_action_delay_seconds 不能为负数。")
+
     base_width, base_height = baseline
     for rect in target_slots:
         if rect.x + rect.w > base_width or rect.y + rect.h > base_height:
@@ -854,6 +987,24 @@ def load_config(config_path: str | Path) -> AppConfig:
         roi = end.signature.roi
         if roi.x + roi.w > base_width or roi.y + roi.h > base_height:
             raise ConfigError("end.signature.roi 超出基准画面。")
+    for label, rect in (
+        ("amount_roi", loop.amount_roi),
+        ("stamina_roi", loop.stamina_roi),
+        ("settlement_buttons_roi", loop.settlement_buttons_roi),
+        ("pause_menu_roi", loop.pause_menu_roi),
+        ("confirm_dialog_roi", loop.confirm_dialog_roi),
+    ):
+        if rect.x + rect.w > base_width or rect.y + rect.h > base_height:
+            raise ConfigError(f"loop.{label} 超出基准画面。")
+    for label, point in (
+        ("claim_click", loop.claim_click),
+        ("retry_click", loop.retry_click),
+        ("exit_business_click", loop.exit_business_click),
+        ("confirm_click", loop.confirm_click),
+        ("summary_continue_click", loop.summary_continue_click),
+    ):
+        if not (0 <= point[0] < base_width and 0 <= point[1] < base_height):
+            raise ConfigError(f"loop.{label} 超出基准画面。")
     for signature in (
         entry.title_signature,
         entry.start_button_signature,
@@ -883,6 +1034,7 @@ def load_config(config_path: str | Path) -> AppConfig:
         marker_settings=marker_settings,
         steps=tuple(steps),
         end=end,
+        loop=loop,
     )
 
 
@@ -1578,6 +1730,24 @@ class ScreenGrabber:
             frame.copy(), self.config.baseline, self.config.aspect_tolerance
         )
 
+    def grab_native_region(self, rect: Rect) -> np.ndarray:
+        """按基准坐标截取原始像素区域，不缩放到基准尺寸，供 OCR 使用。"""
+
+        base_width, base_height = self.config.baseline
+        scale_x = self.actual_width / base_width
+        scale_y = self.actual_height / base_height
+        screen_rect = {
+            "left": self.monitor["left"] + round(rect.x * scale_x),
+            "top": self.monitor["top"] + round(rect.y * scale_y),
+            "width": max(1, round(rect.w * scale_x)),
+            "height": max(1, round(rect.h * scale_y)),
+        }
+        try:
+            shot = self._sct.grab(screen_rect)
+        except Exception as exc:
+            raise BotError(f"局部截屏失败：{exc}") from exc
+        return np.asarray(shot, dtype=np.uint8)[:, :, :3].copy()
+
     def grab_regions(
         self, rects: tuple[Rect, ...]
     ) -> tuple[np.ndarray, ...]:
@@ -1659,6 +1829,16 @@ class InputController:
         time.sleep(0.05)
         self.pg.keyUp(key)
 
+    def press_game_escape(self, suppress_seconds: float = 0.5) -> None:
+        """发送游戏暂停用的 Esc；脚本自身的 Esc 不应当中止循环。"""
+
+        if esc_pressed():
+            raise AbortRequested("检测到 Esc，已中止。")
+        suppress_escape(suppress_seconds)
+        self.pg.keyDown("esc")
+        time.sleep(0.05)
+        self.pg.keyUp("esc")
+
     def key_down(self, key: str) -> None:
         if esc_pressed():
             raise AbortRequested("检测到 Esc，已中止。")
@@ -1674,6 +1854,8 @@ class InputController:
 
 
 class CoffeeBot:
+    _OCR_VARIANTS = ("raw", "blue", "light")
+
     def __init__(self, config: AppConfig) -> None:
         self.config = config
         self.analyzer = Analyzer(config)
@@ -1692,6 +1874,263 @@ class CoffeeBot:
             frame, self.config.baseline, self.config.aspect_tolerance
         )
         return self.analyzer.analyze(frame)
+
+    @staticmethod
+    def _normalize_ocr_text(text: str) -> str:
+        return re.sub(r"\s+", "", unicodedata.normalize("NFKC", str(text)))
+
+    def _ensure_loop_ready(self) -> None:
+        if self.config.end.signature is None:
+            raise BotError("循环模式需要配置结束特征模板。")
+        try:
+            import winocr  # noqa: F401
+            from winrt.windows.globalization import Language
+            from winrt.windows.media.ocr import OcrEngine
+        except ImportError as exc:
+            raise BotError(
+                "缺少 winocr。请执行：pip install winocr"
+            ) from exc
+        language = self.config.loop.ocr_language
+        if not OcrEngine.is_language_supported(Language(language)):
+            raise BotError(
+                f"Windows OCR 不支持语言包 {language!r}；"
+                "请安装对应的 Windows OCR 语言。"
+            )
+
+    @staticmethod
+    def _prepare_ocr_image(image: np.ndarray, variant: str) -> np.ndarray:
+        if variant == "raw":
+            return image
+        if variant == "blue":
+            _, mask = cv2.threshold(
+                image[:, :, 0], 160, 255, cv2.THRESH_BINARY
+            )
+            return cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        if variant == "light":
+            hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
+            _, saturation, value = cv2.split(hsv)
+            mask = np.where(
+                (value > 170) & (saturation < 100), 255, 0
+            ).astype(np.uint8)
+            return cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+        raise ValueError(f"未知 OCR 预处理：{variant}")
+
+    def _recognize_ocr(self, image: np.ndarray) -> str:
+        try:
+            from winocr import recognize_cv2_sync
+        except ImportError as exc:
+            raise BotError(
+                "缺少 winocr。请执行：pip install winocr"
+            ) from exc
+        try:
+            result = recognize_cv2_sync(
+                image, lang=self.config.loop.ocr_language
+            )
+        except AssertionError as exc:
+            raise BotError(
+                "Windows OCR 语言包不可用："
+                f"{self.config.loop.ocr_language}。"
+            ) from exc
+        except Exception as exc:
+            raise BotError(f"Windows OCR 识别失败：{exc}") from exc
+        if not isinstance(result, dict):
+            return ""
+        return str(result.get("text", ""))
+
+    def _ocr_variant(self, roi: Rect, variant: str) -> str:
+        assert self.screen is not None
+        image = self.screen.grab_native_region(roi)
+        actual_width = getattr(
+            self.screen, "actual_width", self.config.baseline[0]
+        )
+        if actual_width < 2400:
+            image = cv2.resize(
+                image, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC
+            )
+        prepared = self._prepare_ocr_image(image, variant)
+        return self._normalize_ocr_text(self._recognize_ocr(prepared))
+
+    def _read_amount(self) -> Optional[int]:
+        roi = self.config.loop.amount_roi
+        candidates: list[str] = []
+        for variant in self._OCR_VARIANTS:
+            text = self._ocr_variant(roi, variant)
+            runs = re.findall(r"\d+", text)
+            if runs:
+                candidates.append(max(runs, key=len))
+        if not candidates:
+            return None
+        counts = Counter(candidates)
+        best = max(
+            candidates,
+            key=lambda digits: (len(digits), counts[digits], int(digits)),
+        )
+        return int(best)
+
+    def _read_stamina(self) -> Optional[tuple[int, int]]:
+        """读取 体力：返回（当前值, 上限）。必须在领取奖励扣除体力之后调用。"""
+        roi = self.config.loop.stamina_roi
+        candidates: list[tuple[int, int]] = []
+        for variant in self._OCR_VARIANTS:
+            text = self._ocr_variant(roi, variant)
+            for match in re.finditer(r"(\d+)/(\d+)", text):
+                candidates.append(
+                    (int(match.group(1)), int(match.group(2)))
+                )
+        if not candidates:
+            return None
+        counts = Counter(candidates)
+        return max(
+            candidates,
+            key=lambda value: (
+                len(str(value[0])),
+                counts[value],
+                value[0],
+            ),
+        )
+
+    def _wait_for_loop_labels(
+        self,
+        roi: Rect,
+        required: tuple[str, ...],
+        timeout_seconds: float,
+        description: str,
+        forbidden: tuple[str, ...] = (),
+    ) -> str:
+        deadline = time.monotonic() + timeout_seconds
+        last_text = ""
+        while True:
+            if esc_pressed():
+                raise AbortRequested("检测到 Esc，已中止。")
+            last_text = self._ocr_variant(roi, "raw")
+            if all(label in last_text for label in required) and not any(
+                label in last_text for label in forbidden
+            ):
+                return last_text
+            if time.monotonic() >= deadline:
+                raise BotError(
+                    f"等待{description}超时；OCR 最后结果："
+                    f"{last_text or '空'}。"
+                )
+            time.sleep(self.config.loop.ocr_poll_interval_seconds)
+
+    def _wait_for_stamina(self) -> tuple[int, int]:
+        deadline = time.monotonic() + self.config.loop.ui_timeout_seconds
+        while True:
+            if esc_pressed():
+                raise AbortRequested("检测到 Esc，已中止。")
+            stamina = self._read_stamina()
+            if stamina is not None:
+                return stamina
+            if time.monotonic() >= deadline:
+                raise BotError(
+                    "等待结算界面体力读取超时：无法识别右上角体力。"
+                )
+            time.sleep(self.config.loop.ocr_poll_interval_seconds)
+
+    def _wait_for_retry_transition(self) -> None:
+        assert self.screen is not None
+        deadline = time.monotonic() + self.config.loop.ui_timeout_seconds
+        while True:
+            if esc_pressed():
+                raise AbortRequested("检测到 Esc，已中止。")
+            observation = self.analyzer.analyze(self.screen.grab())
+            if not observation.is_end:
+                return
+            if time.monotonic() >= deadline:
+                raise BotError("点击“重新挑战”后仍停留在结算界面。")
+            time.sleep(self.config.loop.ocr_poll_interval_seconds)
+
+    def _handle_loop_settlement(self) -> bool:
+        assert self.screen is not None
+        assert self.input is not None
+        loop = self.config.loop
+
+        self._wait_for_loop_labels(
+            loop.settlement_buttons_roi,
+            ("领取奖励",),
+            loop.ui_timeout_seconds,
+            "结算界面的“领取奖励”按钮",
+        )
+        sleep_interruptible(loop.ui_action_delay_seconds)
+        log.info("循环模式：点击“领取奖励”。")
+        self.input.click(loop.claim_click)
+
+        self._wait_for_loop_labels(
+            loop.settlement_buttons_roi,
+            ("重新挑战",),
+            loop.ui_timeout_seconds,
+            "领取奖励后的结算界面",
+            forbidden=("领取奖励", "跳过并退出"),
+        )
+        sleep_interruptible(loop.ui_action_delay_seconds)
+        stamina = self._wait_for_stamina()
+        log.info("领取奖励后体力：%d/%d。", stamina[0], stamina[1])
+        if stamina[0] == 0:
+            log.info("体力为 0，结束循环模式。")
+            return False
+
+        log.info("体力不为 0，点击“重新挑战”。")
+        self.input.click(loop.retry_click)
+        self._wait_for_retry_transition()
+        return True
+
+    def _wait_for_claim_after_exit(self) -> None:
+        """等待领奖界面；确认结束经营后先经过 营业完成总结：点击空白处继续。"""
+        assert self.input is not None
+        loop = self.config.loop
+        deadline = time.monotonic() + loop.ui_timeout_seconds
+        summary_clicked = False
+        last_text = ""
+        while True:
+            if esc_pressed():
+                raise AbortRequested("检测到 Esc，已中止。")
+            last_text = self._ocr_variant(
+                loop.settlement_buttons_roi, "raw"
+            )
+            if "领取奖励" in last_text:
+                return
+            if "点击空白处继续" in last_text and not summary_clicked:
+                log.info("营业完成总结界面：点击空白处继续。")
+                sleep_interruptible(loop.ui_action_delay_seconds)
+                self.input.click(loop.summary_continue_click)
+                summary_clicked = True
+                deadline = time.monotonic() + loop.ui_timeout_seconds
+                continue
+            if time.monotonic() >= deadline:
+                raise BotError(
+                    "等待退出经营后的“领取奖励”界面超时；"
+                    f"OCR 最后结果：{last_text or '空'}。"
+                )
+            time.sleep(loop.ocr_poll_interval_seconds)
+
+    def _exit_current_business_to_settlement(self) -> None:
+        assert self.screen is not None
+        assert self.input is not None
+        loop = self.config.loop
+
+        log.info("发送 Esc 进入暂停界面，退出当前营业。")
+        self.input.press_game_escape(loop.escape_suppress_seconds)
+        self._wait_for_loop_labels(
+            loop.pause_menu_roi,
+            ("退出经营",),
+            loop.ui_timeout_seconds,
+            "暂停界面的“退出经营”按钮",
+        )
+        sleep_interruptible(loop.ui_action_delay_seconds)
+        log.info("暂停界面：点击“退出经营”。")
+        self.input.click(loop.exit_business_click)
+
+        self._wait_for_loop_labels(
+            loop.confirm_dialog_roi,
+            ("结束经营", "确认"),
+            loop.ui_timeout_seconds,
+            "结束经营确认弹窗",
+        )
+        sleep_interruptible(loop.ui_action_delay_seconds)
+        log.info("结束经营弹窗：点击“确认”。")
+        self.input.click(loop.confirm_click)
+        self._wait_for_claim_after_exit()
 
     def _enter_from_menu(self) -> None:
         """入口检查只在启动时执行：在“咖啡工坊菜单”中点击“开始制作”。"""
@@ -1732,7 +2171,14 @@ class CoffeeBot:
             "脚本已结束，不执行下一步。"
         )
 
-    def run_live(self, countdown_override: Optional[float] = None) -> int:
+    def run_live(
+        self,
+        countdown_override: Optional[float] = None,
+        *,
+        loop: bool = False,
+    ) -> int:
+        if loop:
+            self._ensure_loop_ready()
         enable_dpi_awareness()
         countdown = (
             self.config.countdown_seconds
@@ -1769,13 +2215,13 @@ class CoffeeBot:
         self.input = InputController(self.screen)
         try:
             self._enter_from_menu()
-            return self._run_session()
+            return self._run_session(loop_mode=loop)
         finally:
             self.screen.close()
             self.screen = None
             self.input = None
 
-    def _run_session(self) -> int:
+    def _run_session(self, *, loop_mode: bool = False) -> int:
         assert self.screen is not None
         config = self.config
         advanced_step: Optional[str] = None
@@ -1788,6 +2234,7 @@ class CoffeeBot:
         early_step1_until = 0.0
         early_step1_window_seconds = 2.0
         recorded_round = -1
+        last_amount: Optional[int] = None
         if config.end.signature is None:
             log.warning(
                 "未配置结束特征模板：无法自动识别结算界面；"
@@ -1805,10 +2252,30 @@ class CoffeeBot:
             now = time.monotonic()
 
             if observation.is_end:
+                if not loop_mode:
+                    log.info(
+                        "检测到结束特征（匹配 %d），自动结束。",
+                        observation.end_score,
+                    )
+                    return 0
                 log.info(
-                    "检测到结束特征（匹配 %d），自动结束。", observation.end_score
+                    "检测到结束特征（匹配 %d），进入循环结算流程。",
+                    observation.end_score,
                 )
-                return 0
+                if not self._handle_loop_settlement():
+                    return 0
+                last_seen_step = None
+                advanced_step = None
+                clicked_step = None
+                clicked_indices.clear()
+                deadline = (
+                    time.monotonic() + config.wait_for_first_step_seconds
+                )
+                early_step1_until = 0.0
+                recorded_round = -1
+                last_amount = None
+                self.analyzer.clear_recorded_order_row()
+                continue
 
             detected = observation.step
             if detected is None:
@@ -1846,6 +2313,70 @@ class CoffeeBot:
                     detected.title,
                     observation.step_scores,
                 )
+                if loop_mode and detected.name == step1_name:
+                    threshold = config.loop.amount_threshold
+                    amount = self._read_amount()
+                    if amount is None:
+                        sleep_interruptible(0.25)
+                        amount = self._read_amount()
+                    if (
+                        amount is not None
+                        and last_amount is not None
+                        and amount < last_amount
+                    ):
+                        log.warning(
+                            "Step1 金额读数低于上次（%d < %d），"
+                            "等待后重读。",
+                            amount,
+                            last_amount,
+                        )
+                        sleep_interruptible(0.25)
+                        reread = self._read_amount()
+                        if reread is not None:
+                            amount = reread
+                            log.info("复读后的 Step1 金额：%d。", amount)
+                    if amount is None:
+                        log.warning("Step1 金额识别失败，本轮跳过金额检查。")
+                    else:
+                        threshold_confirmed = True
+                        if amount >= threshold:
+                            first_amount = amount
+                            confirmations = 0
+                            latest_amount = amount
+                            for _ in range(5):
+                                sleep_interruptible(0.2)
+                                reread = self._read_amount()
+                                if reread is None:
+                                    continue
+                                log.info("Step1 阈值确认复读：%d。", reread)
+                                latest_amount = reread
+                                if reread < threshold:
+                                    break
+                                confirmations += 1
+                                if confirmations >= 2:
+                                    break
+                            if confirmations >= 2:
+                                amount = latest_amount
+                            else:
+                                threshold_confirmed = False
+                                if latest_amount < threshold:
+                                    amount = latest_amount
+                                log.warning(
+                                    "Step1 金额阈值复读未确认（首次 %d，"
+                                    "最新 %d，确认 %d 次），本轮不退出。",
+                                    first_amount,
+                                    latest_amount,
+                                    confirmations,
+                                )
+                        last_amount = amount
+                        log.info("Step1 金额：%d（退出阈值：%d）。", amount, threshold)
+                        if threshold_confirmed and amount >= threshold:
+                            log.info(
+                                "Step1 金额已达到阈值（复读确认），"
+                                "暂停并退出当前营业。"
+                            )
+                            self._exit_current_business_to_settlement()
+                            continue
 
             if detected.name == advanced_step:
                 if now >= deadline:

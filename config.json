@@ -233,5 +233,23 @@
     "template": "assets/signatures/end.png",
     "roi": [900, 0, 1000, 440],
     "min_good_matches": 150
+  },
+  "loop": {
+    "amount_threshold": 25000,
+    "amount_roi": [2350, 20, 360, 140],
+    "stamina_roi": [2050, 0, 680, 210],
+    "settlement_buttons_roi": [600, 1250, 1700, 286],
+    "pause_menu_roi": [0, 1150, 800, 386],
+    "confirm_dialog_roi": [600, 400, 1600, 650],
+    "claim_click": [1846, 1406],
+    "retry_click": [1726, 1406],
+    "exit_business_click": [272, 1400],
+    "confirm_click": [1609, 912],
+    "summary_continue_click": [1365, 1426],
+    "ocr_language": "zh-Hans-CN",
+    "ui_timeout_seconds": 10.0,
+    "ocr_poll_interval_seconds": 0.15,
+    "escape_suppress_seconds": 0.5,
+    "ui_action_delay_seconds": 0.8
   }
 }

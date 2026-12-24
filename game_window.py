@@ -222,8 +222,8 @@ def ensure_input_permitted(window: GameWindowInfo) -> None:
         raise GameWindowError(
             f"游戏进程权限高于当前脚本（游戏 {_integrity_name(game_level)}，"
             f"脚本 {_integrity_name(self_level)}）。Windows 会拦截合成键鼠输入；"
-            "请双击 run.bat（会自动请求管理员权限），"
-            "或在管理员终端中运行 main.py。"
+            "请使用管理员身份运行 run.bat，"
+            "在管理员终端中运行 main.py。"
         )
 
 
